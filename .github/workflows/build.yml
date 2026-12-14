@@ -1,0 +1,33 @@
+name: Build app Mac
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compila (Apple Silicon + Intel)
+        run: swift build -c release --arch arm64 --arch x86_64
+
+      - name: Crea MiaApp.app
+        run: |
+          BIN="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+          mkdir -p dist/MiaApp.app/Contents/MacOS
+          cp "$BIN/MiaApp" dist/MiaApp.app/Contents/MacOS/
+          cp Resources/Info.plist dist/MiaApp.app/Contents/
+          codesign --force --sign - dist/MiaApp.app
+          ditto -c -k --keepParent dist/MiaApp.app dist/MiaApp.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MiaApp-macOS
+          path: dist/MiaApp.zip
+          if-no-files-found: error
