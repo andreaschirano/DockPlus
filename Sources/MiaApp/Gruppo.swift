@@ -59,6 +59,7 @@ enum Archivio {
 
         try creaIcona(g, in: risorse)
         try esegui("/usr/bin/codesign", ["--force", "--sign", "-", dest.path])
+        fissaIcona(g, in: dest)
     }
 
     // Salva le app aggiunte trascinando, senza ricreare il gruppo
@@ -67,7 +68,9 @@ enum Archivio {
         let risorse = bundle.appendingPathComponent("Contents/Resources")
         try JSONEncoder().encode(g).write(to: risorse.appendingPathComponent("group.json"))
         try creaIcona(g, in: risorse)
+        NSWorkspace.shared.setIcon(nil, forFile: bundle.path, options: [])
         try esegui("/usr/bin/codesign", ["--force", "--sign", "-", bundle.path])
+        fissaIcona(g, in: bundle)
     }
 
     static func elimina(_ nome: String) { chiudiAttivo(nome); try? FileManager.default.removeItem(at: url(nome)) }
@@ -82,6 +85,17 @@ enum Archivio {
         }
         try esegui("/usr/bin/iconutil", ["-c", "icns", set.path, "-o", risorse.appendingPathComponent("icona.icns").path])
         try FileManager.default.removeItem(at: set)
+    }
+
+    static func immagine(_ g: Gruppo) -> NSImage {
+        let img = NSImage(size: NSSize(width: 512, height: 512))
+        img.addRepresentation(disegnaIcona(g, lato: 512))
+        return img
+    }
+
+    // Icona che resta nel Dock anche a gruppo chiuso
+    static func fissaIcona(_ g: Gruppo, in bundle: URL) {
+        NSWorkspace.shared.setIcon(immagine(g), forFile: bundle.path, options: [])
     }
 
     static func disegnaIcona(_ g: Gruppo, lato: Int) -> NSBitmapImageRep {

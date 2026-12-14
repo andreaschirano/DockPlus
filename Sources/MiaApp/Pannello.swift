@@ -36,6 +36,16 @@ struct SchedaView: View {
     let gruppo: Gruppo
     var mostraNomi = true
     var apriApp: (String) -> Void = { _ in }
+    var sposta: (String, Int) -> Void = { _, _ in }
+    @State private var trascinata: String?
+    @State private var spostamento = CGSize.zero
+
+    private func riordina(_ path: String, _ t: CGSize, _ colonne: Int) {
+        guard let i = gruppo.app.firstIndex(of: path) else { return }
+        let colonna = min(max(i % colonne + Int((t.width / 92).rounded()), 0), colonne - 1)
+        let riga = max(i / colonne + Int((t.height / 88).rounded()), 0)
+        sposta(path, min(riga * colonne + colonna, gruppo.app.count - 1))
+    }
 
     var body: some View {
         let colonne = min(4, max(2, gruppo.app.count))
@@ -43,15 +53,24 @@ struct SchedaView: View {
             Text(gruppo.nome).font(.headline).opacity(mostraNomi ? 1 : 0)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(84)), count: colonne), spacing: 12) {
                 ForEach(gruppo.app, id: \.self) { path in
-                    Button { apriApp(path) } label: {
-                        VStack(spacing: 4) {
-                            Image(nsImage: icona(path)).resizable().frame(width: 56, height: 56)
-                            Text(nomeApp(path)).font(.caption).lineLimit(1).opacity(mostraNomi ? 1 : 0)
-                        }
-                        .frame(width: 84)
-                        .contentShape(Rectangle())
+                    VStack(spacing: 4) {
+                        Image(nsImage: icona(path)).resizable().frame(width: 56, height: 56)
+                        Text(nomeApp(path)).font(.caption).lineLimit(1).opacity(mostraNomi ? 1 : 0)
                     }
-                    .buttonStyle(.plain)
+                    .frame(width: 84, height: 76)
+                    .contentShape(Rectangle())
+                    .scaleEffect(trascinata == path ? 1.15 : 1)
+                    .offset(trascinata == path ? spostamento : .zero)
+                    .zIndex(trascinata == path ? 1 : 0)
+                    .onTapGesture { apriApp(path) }
+                    // Trascinamento interno: non passa dagli appunti, quindi non tocca i file
+                    .gesture(DragGesture(minimumDistance: 6, coordinateSpace: .global)
+                        .onChanged { v in trascinata = path; spostamento = v.translation }
+                        .onEnded { v in
+                            riordina(path, v.translation, colonne)
+                            trascinata = nil
+                            spostamento = .zero
+                        })
                 }
             }
         }
@@ -68,15 +87,16 @@ struct EspansioneView: View {
     let destinazione: CGPoint
     let larghezza: CGFloat
     let aggiungi: ([URL]) -> Void
+    let sposta: (String, Int) -> Void
 
     var body: some View {
         ZStack {
             Color.clear
-            SchedaView(gruppo: stato.gruppo, mostraNomi: stato.aperto) { path in
+            SchedaView(gruppo: stato.gruppo, mostraNomi: stato.aperto, apriApp: { path in
                 NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: .init()) { _, _ in
                     DispatchQueue.main.async { stato.chiudi() }
                 }
-            }
+            }, sposta: sposta)
             .dropDestination(for: URL.self) { urls, _ in aggiungi(urls); return true }
             .shadow(color: .black.opacity(0.3), radius: 16, y: 8)
             .scaleEffect(stato.aperto ? 1 : 56 / larghezza)
@@ -158,6 +178,16 @@ final class GruppoDelegate: NSObject, NSApplicationDelegate {
         if pannello == nil { mostra() }
     }
 
+    func sposta(_ path: String, _ indice: Int) {
+        guard let i = gruppo.app.firstIndex(of: path), i != indice else { return }
+        gruppo.app.remove(at: i)
+        gruppo.app.insert(path, at: indice)
+        withAnimation(.spring(response: 0.3)) { stato?.gruppo = gruppo }
+        do { try Archivio.aggiorna(gruppo) } catch { NSSound.beep() }
+        aspetto = ""
+        aggiornaIcona()
+    }
+
     func aggiungi(_ urls: [URL]) {
         let nuove = urls.filter { $0.pathExtension == "app" && !gruppo.app.contains($0.path)
             && $0.lastPathComponent != gruppo.nome + ".app" }
@@ -184,9 +214,8 @@ final class GruppoDelegate: NSObject, NSApplicationDelegate {
             + NSApp.effectiveAppearance.name.rawValue
         guard attuale != aspetto else { return }
         aspetto = attuale
-        let immagine = NSImage(size: NSSize(width: 512, height: 512))
-        immagine.addRepresentation(Archivio.disegnaIcona(gruppo, lato: 512))
-        NSApp.applicationIconImage = immagine
+        NSApp.applicationIconImage = Archivio.immagine(gruppo)
+        Archivio.fissaIcona(gruppo, in: Bundle.main.bundleURL)
     }
 
     func mostra() {
@@ -209,7 +238,8 @@ final class GruppoDelegate: NSObject, NSApplicationDelegate {
         p.isReleasedWhenClosed = false
         p.contentView = VistaPrimoClic(rootView: EspansioneView(
             stato: nuovoStato, origine: origine, destinazione: destinazione, larghezza: dim.width,
-            aggiungi: { [weak self] urls in self?.aggiungi(urls) }))
+            aggiungi: { [weak self] urls in self?.aggiungi(urls) },
+            sposta: { [weak self] path, i in self?.sposta(path, i) }))
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false

@@ -19,6 +19,6 @@ enum Avvio {
 
 struct EditorApp: App {
     var body: some Scene {
-        WindowGroup("Gruppi nel Dock") { ContentView() }
+        WindowGroup("DockPlus") { ContentView() }
     }
 }
