@@ -6,6 +6,11 @@ final class Pannello: NSPanel {
     override func cancelOperation(_ sender: Any?) { suAnnulla() }
 }
 
+// Accetta il primo clic anche se la finestra non è ancora attiva
+final class VistaPrimoClic<Content: View>: NSHostingView<Content> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 @MainActor
 final class Stato: ObservableObject {
     @Published var aperto = false
@@ -41,6 +46,7 @@ struct SchedaView: View {
                             Text(nomeApp(path)).font(.caption).lineLimit(1).opacity(mostraNomi ? 1 : 0)
                         }
                         .frame(width: 84)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -97,8 +103,8 @@ final class GruppoDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let destinazione = CGPoint(x: x - tutto.minX, y: tutto.maxY - basso - dim.height / 2)
         let origine = CGPoint(x: mouse.x - tutto.minX, y: tutto.maxY - mouse.y)
 
-        let p = Pannello(contentRect: tutto, styleMask: [.borderless], backing: .buffered, defer: false)
-        p.contentView = NSHostingView(rootView: EspansioneView(
+        let p = Pannello(contentRect: tutto, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.contentView = VistaPrimoClic(rootView: EspansioneView(
             gruppo: gruppo, stato: stato, origine: origine, destinazione: destinazione, larghezza: dim.width))
         p.isOpaque = false
         p.backgroundColor = .clear
