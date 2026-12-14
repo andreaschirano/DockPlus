@@ -15,9 +15,10 @@ final class VistaPrimoClic<Content: View>: NSHostingView<Content> {
 final class Stato: ObservableObject {
     @Published var aperto = false
     private var inChiusura = false
+    var allaFine: () -> Void = {}
 
     func apri() {
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.8)) { aperto = true }
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { aperto = true }
     }
 
     // Il riquadro rientra nell'icona, poi il gruppo si chiude
@@ -25,7 +26,7 @@ final class Stato: ObservableObject {
         guard !inChiusura else { return }
         inChiusura = true
         withAnimation(.easeIn(duration: 0.22)) { aperto = false }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { NSApp.terminate(nil) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.allaFine() }
     }
 }
 
@@ -83,14 +84,48 @@ struct EspansioneView: View {
     }
 }
 
+// Il gruppo resta attivo: dal secondo clic il pannello è immediato e l'icona segue l'aspetto del Mac
 @MainActor
 final class GruppoDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let gruppo: Gruppo
-    let stato = Stato()
     var pannello: Pannello?
+    var stato: Stato?
+    var timer: Timer?
+    var aspetto = ""
     init(gruppo: Gruppo) { self.gruppo = gruppo }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        aggiornaIcona()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.aggiornaIcona() }
+        }
+        // All'avvio del Mac (elemento di login) non aprire il pannello
+        let evento = NSAppleEventManager.shared().currentAppleEvent
+        let alLogin = evento?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
+        if !alLogin { mostra() }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if pannello == nil { mostra() } else { stato?.chiudi() }
+        return false
+    }
+
+    func aggiornaIcona() {
+        let preferenze = UserDefaults.standard
+        preferenze.synchronize()
+        let chiavi = ["AppleInterfaceStyle", "AppleIconAppearanceTheme", "AppleIconAppearanceTintColor",
+                      "AppleIconAppearanceCustomTintColor", "AppleAccentColor"]
+        let attuale = chiavi.map { String(describing: preferenze.object(forKey: $0)) }.joined()
+            + NSApp.effectiveAppearance.name.rawValue
+        guard attuale != aspetto else { return }
+        aspetto = attuale
+        let immagine = NSImage(size: NSSize(width: 512, height: 512))
+        immagine.addRepresentation(Archivio.disegnaIcona(gruppo, lato: 512))
+        NSApp.applicationIconImage = immagine
+    }
+
+    func mostra() {
+        aggiornaIcona()
         let mouse = NSEvent.mouseLocation
         guard let schermo = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main else { return }
         let tutto = schermo.frame
@@ -103,21 +138,28 @@ final class GruppoDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let destinazione = CGPoint(x: x - tutto.minX, y: tutto.maxY - basso - dim.height / 2)
         let origine = CGPoint(x: mouse.x - tutto.minX, y: tutto.maxY - mouse.y)
 
+        let nuovoStato = Stato()
         let p = Pannello(contentRect: tutto, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.isReleasedWhenClosed = false
         p.contentView = VistaPrimoClic(rootView: EspansioneView(
-            gruppo: gruppo, stato: stato, origine: origine, destinazione: destinazione, larghezza: dim.width))
+            gruppo: gruppo, stato: nuovoStato, origine: origine, destinazione: destinazione, larghezza: dim.width))
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
         p.level = .popUpMenu
         p.delegate = self
-        p.suAnnulla = { [stato] in stato.chiudi() }
+        p.suAnnulla = { [weak nuovoStato] in nuovoStato?.chiudi() }
+        nuovoStato.allaFine = { [weak self, weak p] in
+            p?.orderOut(nil)
+            if self?.pannello === p { self?.pannello = nil; self?.stato = nil }
+        }
         p.setFrame(tutto, display: true)
         pannello = p
+        stato = nuovoStato
         NSApp.activate(ignoringOtherApps: true)
         p.makeKeyAndOrderFront(nil)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [stato] in stato.apri() }
+        DispatchQueue.main.async { nuovoStato.apri() }
     }
 
-    func windowDidResignKey(_ notification: Notification) { stato.chiudi() }
+    func windowDidResignKey(_ notification: Notification) { stato?.chiudi() }
 }

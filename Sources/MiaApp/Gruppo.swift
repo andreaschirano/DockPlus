@@ -31,7 +31,7 @@ enum Archivio {
         if vecchioNome?.lowercased() != g.nome.lowercased(), fm.fileExists(atPath: dest.path) {
             throw errore("Esiste già un gruppo con questo nome.")
         }
-        if let v = vecchioNome { try? fm.removeItem(at: url(v)) }
+        if let v = vecchioNome { chiudiAttivo(v); try? fm.removeItem(at: url(v)) }
 
         let contents = dest.appendingPathComponent("Contents")
         let macos = contents.appendingPathComponent("MacOS")
@@ -47,7 +47,6 @@ enum Archivio {
             "CFBundleName": g.nome,
             "CFBundlePackageType": "APPL",
             "CFBundleIconFile": "icona",
-            "LSUIElement": true,
             "NSHighResolutionCapable": true
         ]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
@@ -57,32 +56,45 @@ enum Archivio {
         try esegui("/usr/bin/codesign", ["--force", "--sign", "-", dest.path])
     }
 
-    static func elimina(_ nome: String) { try? FileManager.default.removeItem(at: url(nome)) }
+    static func elimina(_ nome: String) { chiudiAttivo(nome); try? FileManager.default.removeItem(at: url(nome)) }
 
     // Riquadro arrotondato con le prime 4 icone, come su iPhone
     static func creaIcona(_ g: Gruppo, in risorse: URL) throws {
         let set = risorse.appendingPathComponent("icona.iconset")
         try FileManager.default.createDirectory(at: set, withIntermediateDirectories: true)
         for (lato, file) in [(128, "icon_128x128"), (256, "icon_256x256"), (512, "icon_512x512"), (1024, "icon_512x512@2x")] {
-            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: lato, pixelsHigh: lato,
-                bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-            NSGraphicsContext.saveGraphicsState()
-            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-            let s = CGFloat(lato)
-            NSColor(white: 0.5, alpha: 0.55).setFill()
-            NSBezierPath(roundedRect: NSRect(x: s * 0.1, y: s * 0.1, width: s * 0.8, height: s * 0.8),
-                         xRadius: s * 0.18, yRadius: s * 0.18).fill()
-            for (i, path) in g.app.prefix(4).enumerated() {
-                let x = s * (0.16 + 0.35 * CGFloat(i % 2))
-                let y = s * (0.51 - 0.35 * CGFloat(i / 2))
-                icona(path).draw(in: NSRect(x: x, y: y, width: s * 0.33, height: s * 0.33))
-            }
-            NSGraphicsContext.restoreGraphicsState()
+            let rep = disegnaIcona(g, lato: lato)
             try rep.representation(using: .png, properties: [:])!.write(to: set.appendingPathComponent(file + ".png"))
         }
         try esegui("/usr/bin/iconutil", ["-c", "icns", set.path, "-o", risorse.appendingPathComponent("icona.icns").path])
         try FileManager.default.removeItem(at: set)
+    }
+
+    static func disegnaIcona(_ g: Gruppo, lato: Int) -> NSBitmapImageRep {
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: lato, pixelsHigh: lato,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        let s = CGFloat(lato)
+        let scuro = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+        NSColor(white: scuro ? 0.2 : 0.8, alpha: 0.7).setFill()
+        NSBezierPath(roundedRect: NSRect(x: s * 0.1, y: s * 0.1, width: s * 0.8, height: s * 0.8),
+                     xRadius: s * 0.18, yRadius: s * 0.18).fill()
+        for (i, path) in g.app.prefix(4).enumerated() {
+            let x = s * (0.16 + 0.35 * CGFloat(i % 2))
+            let y = s * (0.51 - 0.35 * CGFloat(i / 2))
+            icona(path).draw(in: NSRect(x: x, y: y, width: s * 0.33, height: s * 0.33))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        return rep
+    }
+
+    // Chiude il gruppo se è attivo, così al prossimo clic usa la versione nuova
+    static func chiudiAttivo(_ nome: String) {
+        for app in NSWorkspace.shared.runningApplications where app.bundleURL?.lastPathComponent == nome + ".app" {
+            app.forceTerminate()
+        }
     }
 
     static func errore(_ testo: String) -> NSError {
