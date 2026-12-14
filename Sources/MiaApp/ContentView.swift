@@ -49,7 +49,7 @@ struct ContentView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(bozza.app.count < 2 || bozza.nome.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-                Text("Versione 1.7").font(.caption2).foregroundStyle(.tertiary)
+                Text("Versione 1.8").font(.caption2).foregroundStyle(.tertiary)
                 Text(messaggio.isEmpty ? "Servono un nome e almeno 2 app." : messaggio)
                     .font(.caption).foregroundStyle(.secondary)
             }

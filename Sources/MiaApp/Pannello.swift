@@ -67,9 +67,11 @@ struct SchedaView: View {
                     .gesture(DragGesture(minimumDistance: 6, coordinateSpace: .global)
                         .onChanged { v in trascinata = path; spostamento = v.translation }
                         .onEnded { v in
-                            riordina(path, v.translation, colonne)
-                            trascinata = nil
-                            spostamento = .zero
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.82)) {
+                                riordina(path, v.translation, colonne)
+                                trascinata = nil
+                                spostamento = .zero
+                            }
                         })
                 }
             }
@@ -182,10 +184,13 @@ final class GruppoDelegate: NSObject, NSApplicationDelegate {
         guard let i = gruppo.app.firstIndex(of: path), i != indice else { return }
         gruppo.app.remove(at: i)
         gruppo.app.insert(path, at: indice)
-        withAnimation(.spring(response: 0.3)) { stato?.gruppo = gruppo }
-        do { try Archivio.aggiorna(gruppo) } catch { NSSound.beep() }
-        aspetto = ""
-        aggiornaIcona()
+        stato?.gruppo = gruppo
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+            guard let self else { return }
+            do { try Archivio.aggiorna(self.gruppo) } catch { NSSound.beep() }
+            self.aspetto = ""
+            self.aggiornaIcona()
+        }
     }
 
     func aggiungi(_ urls: [URL]) {
