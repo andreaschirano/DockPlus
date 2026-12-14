@@ -1,27 +1,44 @@
 import SwiftUI
 
 final class Pannello: NSPanel {
+    var suAnnulla: () -> Void = {}
     override var canBecomeKey: Bool { true }
-    override func cancelOperation(_ sender: Any?) { NSApp.terminate(nil) }
+    override func cancelOperation(_ sender: Any?) { suAnnulla() }
 }
 
-struct GrigliaView: View {
+@MainActor
+final class Stato: ObservableObject {
+    @Published var aperto = false
+    private var inChiusura = false
+
+    func apri() {
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.8)) { aperto = true }
+    }
+
+    // Il riquadro rientra nell'icona, poi il gruppo si chiude
+    func chiudi() {
+        guard !inChiusura else { return }
+        inChiusura = true
+        withAnimation(.easeIn(duration: 0.22)) { aperto = false }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { NSApp.terminate(nil) }
+    }
+}
+
+struct SchedaView: View {
     let gruppo: Gruppo
-    @State private var aperto = false
+    var mostraNomi = true
+    var apriApp: (String) -> Void = { _ in }
+
     var body: some View {
         let colonne = min(4, max(2, gruppo.app.count))
         VStack(spacing: 12) {
-            Text(gruppo.nome).font(.headline)
+            Text(gruppo.nome).font(.headline).opacity(mostraNomi ? 1 : 0)
             LazyVGrid(columns: Array(repeating: GridItem(.fixed(84)), count: colonne), spacing: 12) {
                 ForEach(gruppo.app, id: \.self) { path in
-                    Button {
-                        NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: .init()) { _, _ in
-                            DispatchQueue.main.async { NSApp.terminate(nil) }
-                        }
-                    } label: {
+                    Button { apriApp(path) } label: {
                         VStack(spacing: 4) {
                             Image(nsImage: icona(path)).resizable().frame(width: 56, height: 56)
-                            Text(nomeApp(path)).font(.caption).lineLimit(1)
+                            Text(nomeApp(path)).font(.caption).lineLimit(1).opacity(mostraNomi ? 1 : 0)
                         }
                         .frame(width: 84)
                     }
@@ -30,49 +47,71 @@ struct GrigliaView: View {
             }
         }
         .padding(18)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
-        .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
-        .padding(24)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28))
         .fixedSize()
-        // Il riquadro "cresce" dal Dock con un piccolo rimbalzo
-        .scaleEffect(aperto ? 1 : 0.2, anchor: .bottom)
-        .opacity(aperto ? 1 : 0)
-        .onAppear {
-            DispatchQueue.main.async {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.72)) { aperto = true }
+    }
+}
+
+// Copre tutto lo schermo (trasparente) così il riquadro può partire dall'icona nel Dock
+struct EspansioneView: View {
+    let gruppo: Gruppo
+    @ObservedObject var stato: Stato
+    let origine: CGPoint
+    let destinazione: CGPoint
+    let larghezza: CGFloat
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.01).onTapGesture { stato.chiudi() }
+            SchedaView(gruppo: gruppo, mostraNomi: stato.aperto) { path in
+                NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: .init()) { _, _ in
+                    DispatchQueue.main.async { stato.chiudi() }
+                }
             }
+            .shadow(color: .black.opacity(0.3), radius: 16, y: 8)
+            .scaleEffect(stato.aperto ? 1 : 56 / larghezza)
+            .opacity(stato.aperto ? 1 : 0)
+            .position(stato.aperto ? destinazione : origine)
         }
+        .ignoresSafeArea()
     }
 }
 
 @MainActor
 final class GruppoDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let gruppo: Gruppo
+    let stato = Stato()
     var pannello: Pannello?
     init(gruppo: Gruppo) { self.gruppo = gruppo }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let vista = NSHostingView(rootView: GrigliaView(gruppo: gruppo))
-        let dimensioni = vista.fittingSize
-        let p = Pannello(contentRect: NSRect(origin: .zero, size: dimensioni),
-                         styleMask: [.borderless], backing: .buffered, defer: false)
-        p.contentView = vista
+        let mouse = NSEvent.mouseLocation
+        guard let schermo = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main else { return }
+        let tutto = schermo.frame
+        let area = schermo.visibleFrame
+        let dim = NSHostingView(rootView: SchedaView(gruppo: gruppo)).fittingSize
+
+        // Coordinate AppKit (dal basso) convertite in coordinate SwiftUI (dall'alto)
+        let x = min(max(mouse.x, area.minX + dim.width / 2 + 8), area.maxX - dim.width / 2 - 8)
+        let basso = min(max(mouse.y + 12, area.minY + 10), area.maxY - dim.height - 8)
+        let destinazione = CGPoint(x: x - tutto.minX, y: tutto.maxY - basso - dim.height / 2)
+        let origine = CGPoint(x: mouse.x - tutto.minX, y: tutto.maxY - mouse.y)
+
+        let p = Pannello(contentRect: tutto, styleMask: [.borderless], backing: .buffered, defer: false)
+        p.contentView = NSHostingView(rootView: EspansioneView(
+            gruppo: gruppo, stato: stato, origine: origine, destinazione: destinazione, larghezza: dim.width))
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
         p.level = .popUpMenu
         p.delegate = self
-
-        let mouse = NSEvent.mouseLocation
-        if let area = (NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main)?.visibleFrame {
-            let x = min(max(mouse.x - dimensioni.width / 2, area.minX + 8), area.maxX - dimensioni.width - 8)
-            let y = min(max(mouse.y - 24, area.minY - 16), area.maxY - dimensioni.height - 8)
-            p.setFrameOrigin(NSPoint(x: x, y: y))
-        }
+        p.suAnnulla = { [stato] in stato.chiudi() }
+        p.setFrame(tutto, display: true)
         pannello = p
         NSApp.activate(ignoringOtherApps: true)
         p.makeKeyAndOrderFront(nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [stato] in stato.apri() }
     }
 
-    func windowDidResignKey(_ notification: Notification) { NSApp.terminate(nil) }
+    func windowDidResignKey(_ notification: Notification) { stato.chiudi() }
 }
