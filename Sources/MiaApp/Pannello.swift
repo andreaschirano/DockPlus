@@ -7,6 +7,7 @@ final class Pannello: NSPanel {
 
 struct GrigliaView: View {
     let gruppo: Gruppo
+    @State private var aperto = false
     var body: some View {
         let colonne = min(4, max(2, gruppo.app.count))
         VStack(spacing: 12) {
@@ -30,7 +31,17 @@ struct GrigliaView: View {
         }
         .padding(18)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22))
+        .shadow(color: .black.opacity(0.3), radius: 12, y: 6)
+        .padding(24)
         .fixedSize()
+        // Il riquadro "cresce" dal Dock con un piccolo rimbalzo
+        .scaleEffect(aperto ? 1 : 0.2, anchor: .bottom)
+        .opacity(aperto ? 1 : 0)
+        .onAppear {
+            DispatchQueue.main.async {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.72)) { aperto = true }
+            }
+        }
     }
 }
 
@@ -48,14 +59,14 @@ final class GruppoDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.contentView = vista
         p.isOpaque = false
         p.backgroundColor = .clear
-        p.hasShadow = true
+        p.hasShadow = false
         p.level = .popUpMenu
         p.delegate = self
 
         let mouse = NSEvent.mouseLocation
         if let area = (NSScreen.screens.first { $0.frame.contains(mouse) } ?? NSScreen.main)?.visibleFrame {
             let x = min(max(mouse.x - dimensioni.width / 2, area.minX + 8), area.maxX - dimensioni.width - 8)
-            let y = min(max(mouse.y, area.minY + 8), area.maxY - dimensioni.height - 8)
+            let y = min(max(mouse.y - 24, area.minY - 16), area.maxY - dimensioni.height - 8)
             p.setFrameOrigin(NSPoint(x: x, y: y))
         }
         pannello = p
