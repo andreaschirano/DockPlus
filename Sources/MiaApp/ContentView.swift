@@ -36,13 +36,17 @@ struct ContentView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(bozza.app.count < 2 || bozza.nome.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
-                Text("Versione 1.5").font(.caption2).foregroundStyle(.tertiary)
+                Text("Versione 1.6").font(.caption2).foregroundStyle(.tertiary)
                 Text(messaggio.isEmpty ? "Servono un nome e almeno 2 app." : messaggio)
                     .font(.caption).foregroundStyle(.secondary)
             }
             .padding()
         }
         .frame(minWidth: 640, minHeight: 420)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            gruppi = Archivio.carica()
+            if let g = gruppi.first(where: { $0.id == bozza.id }), g.app.count > bozza.app.count { bozza = g }
+        }
     }
 
     func nuovo() { bozza = Gruppo(nome: "", app: []); vecchioNome = nil; messaggio = "" }

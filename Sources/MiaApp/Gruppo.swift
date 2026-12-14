@@ -47,13 +47,27 @@ enum Archivio {
             "CFBundleName": g.nome,
             "CFBundlePackageType": "APPL",
             "CFBundleIconFile": "icona",
-            "NSHighResolutionCapable": true
+            "NSHighResolutionCapable": true,
+            "CFBundleDocumentTypes": [[
+                "CFBundleTypeRole": "Viewer",
+                "LSHandlerRank": "Alternate",
+                "LSItemContentTypes": ["com.apple.application-bundle"]
+            ]]
         ]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
             .write(to: contents.appendingPathComponent("Info.plist"))
 
         try creaIcona(g, in: risorse)
         try esegui("/usr/bin/codesign", ["--force", "--sign", "-", dest.path])
+    }
+
+    // Salva le app aggiunte trascinando, senza ricreare il gruppo
+    static func aggiorna(_ g: Gruppo) throws {
+        let bundle = url(g.nome)
+        let risorse = bundle.appendingPathComponent("Contents/Resources")
+        try JSONEncoder().encode(g).write(to: risorse.appendingPathComponent("group.json"))
+        try creaIcona(g, in: risorse)
+        try esegui("/usr/bin/codesign", ["--force", "--sign", "-", bundle.path])
     }
 
     static func elimina(_ nome: String) { chiudiAttivo(nome); try? FileManager.default.removeItem(at: url(nome)) }

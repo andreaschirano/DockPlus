@@ -14,6 +14,8 @@ final class VistaPrimoClic<Content: View>: NSHostingView<Content> {
 @MainActor
 final class Stato: ObservableObject {
     @Published var aperto = false
+    @Published var gruppo: Gruppo
+    init(_ gruppo: Gruppo) { self.gruppo = gruppo }
     private var inChiusura = false
     var allaFine: () -> Void = {}
 
@@ -61,20 +63,21 @@ struct SchedaView: View {
 
 // Copre tutto lo schermo (trasparente) così il riquadro può partire dall'icona nel Dock
 struct EspansioneView: View {
-    let gruppo: Gruppo
     @ObservedObject var stato: Stato
     let origine: CGPoint
     let destinazione: CGPoint
     let larghezza: CGFloat
+    let aggiungi: ([URL]) -> Void
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.01).onTapGesture { stato.chiudi() }
-            SchedaView(gruppo: gruppo, mostraNomi: stato.aperto) { path in
+            Color.clear
+            SchedaView(gruppo: stato.gruppo, mostraNomi: stato.aperto) { path in
                 NSWorkspace.shared.openApplication(at: URL(fileURLWithPath: path), configuration: .init()) { _, _ in
                     DispatchQueue.main.async { stato.chiudi() }
                 }
             }
+            .dropDestination(for: URL.self) { urls, _ in aggiungi(urls); return true }
             .shadow(color: .black.opacity(0.3), radius: 16, y: 8)
             .scaleEffect(stato.aperto ? 1 : 56 / larghezza)
             .opacity(stato.aperto ? 1 : 0)
@@ -86,9 +89,14 @@ struct EspansioneView: View {
 
 // Il gruppo resta attivo: dal secondo clic il pannello è immediato e l'icona segue l'aspetto del Mac
 @MainActor
-final class GruppoDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    let gruppo: Gruppo
+final class GruppoDelegate: NSObject, NSApplicationDelegate {
+    var gruppo: Gruppo
     var pannello: Pannello?
+    var centro = CGPoint.zero
+    var monitor: Any?
+    var sorveglianza: Timer?
+    var ultimoTrascinamento = NSPasteboard(name: .drag).changeCount
+    var sosta = 0
     var stato: Stato?
     var timer: Timer?
     var aspetto = ""
@@ -102,10 +110,67 @@ final class GruppoDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         // All'avvio del Mac (elemento di login) non aprire il pannello
         let evento = NSAppleEventManager.shared().currentAppleEvent
         let alLogin = evento?.paramDescriptor(forKeyword: AEKeyword(keyAEPropData))?.enumCodeValue == OSType(keyAELaunchedAsLogInItem)
-        if !alLogin { mostra() }
+        if !alLogin && pannello == nil { mostra() }
+
+        // Clic in altre app: al rilascio chiude solo se il puntatore è fuori dal riquadro
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            MainActor.assumeIsolated { self?.chiudiSeFuori() }
+        }
+        sorveglianza = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.controllaTrascinamento() }
+        }
+        if let s = sorveglianza { RunLoop.main.add(s, forMode: .common) }
+    }
+
+    func chiudiSeFuori() {
+        guard pannello != nil else { return }
+        if NSEvent.pressedMouseButtons != 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.chiudiSeFuori() }
+        } else if !riquadro().contains(NSEvent.mouseLocation) {
+            stato?.chiudi()
+        }
+    }
+
+    func riquadro() -> NSRect {
+        let dim = NSHostingView(rootView: SchedaView(gruppo: gruppo)).fittingSize
+        return NSRect(x: centro.x - dim.width / 2, y: centro.y - dim.height / 2, width: dim.width, height: dim.height)
+    }
+
+    // Trascinando un'app e fermandosi sull'icona, il gruppo si apre e il trascinamento continua
+    func controllaTrascinamento() {
+        let appunti = NSPasteboard(name: .drag)
+        guard NSEvent.pressedMouseButtons & 1 == 1 else {
+            ultimoTrascinamento = appunti.changeCount
+            sosta = 0
+            return
+        }
+        guard pannello == nil, appunti.changeCount != ultimoTrascinamento,
+              let salvato = UserDefaults.standard.string(forKey: "posizioneIcona") else { return }
+        let icona = NSPointFromString(salvato)
+        let mouse = NSEvent.mouseLocation
+        sosta = hypot(mouse.x - icona.x, mouse.y - icona.y) < 36 ? sosta + 1 : 0
+        let urls = appunti.readObjects(forClasses: [NSURL.self]) as? [URL] ?? []
+        if sosta >= 3 && urls.contains(where: { $0.pathExtension == "app" }) { mostra() }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        aggiungi(urls)
+        if pannello == nil { mostra() }
+    }
+
+    func aggiungi(_ urls: [URL]) {
+        let nuove = urls.filter { $0.pathExtension == "app" && !gruppo.app.contains($0.path)
+            && $0.lastPathComponent != gruppo.nome + ".app" }
+        guard !nuove.isEmpty else { return }
+        gruppo.app += nuove.map { $0.path }
+        stato?.gruppo = gruppo
+        do { try Archivio.aggiorna(gruppo) } catch { NSSound.beep() }
+        aspetto = ""
+        aggiornaIcona()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        UserDefaults.standard.set(NSStringFromPoint(NSEvent.mouseLocation), forKey: "posizioneIcona")
         if pannello == nil { mostra() } else { stato?.chiudi() }
         return false
     }
@@ -138,16 +203,17 @@ final class GruppoDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let destinazione = CGPoint(x: x - tutto.minX, y: tutto.maxY - basso - dim.height / 2)
         let origine = CGPoint(x: mouse.x - tutto.minX, y: tutto.maxY - mouse.y)
 
-        let nuovoStato = Stato()
+        let nuovoStato = Stato(gruppo)
+        centro = CGPoint(x: x, y: basso + dim.height / 2)
         let p = Pannello(contentRect: tutto, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         p.isReleasedWhenClosed = false
         p.contentView = VistaPrimoClic(rootView: EspansioneView(
-            gruppo: gruppo, stato: nuovoStato, origine: origine, destinazione: destinazione, larghezza: dim.width))
+            stato: nuovoStato, origine: origine, destinazione: destinazione, larghezza: dim.width,
+            aggiungi: { [weak self] urls in self?.aggiungi(urls) }))
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = false
         p.level = .popUpMenu
-        p.delegate = self
         p.suAnnulla = { [weak nuovoStato] in nuovoStato?.chiudi() }
         nuovoStato.allaFine = { [weak self, weak p] in
             p?.orderOut(nil)
@@ -156,10 +222,17 @@ final class GruppoDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         p.setFrame(tutto, display: true)
         pannello = p
         stato = nuovoStato
-        NSApp.activate(ignoringOtherApps: true)
-        p.makeKeyAndOrderFront(nil)
+        if NSEvent.pressedMouseButtons == 0 {
+            NSApp.activate(ignoringOtherApps: true)
+            p.makeKeyAndOrderFront(nil)
+        } else {
+            p.orderFrontRegardless()
+        }
         DispatchQueue.main.async { nuovoStato.apri() }
     }
 
-    func windowDidResignKey(_ notification: Notification) { stato?.chiudi() }
+    // Cambio app da tastiera
+    func applicationDidResignActive(_ notification: Notification) {
+        if NSEvent.pressedMouseButtons == 0 { stato?.chiudi() }
+    }
 }
